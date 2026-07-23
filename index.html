@@ -1,0 +1,1112 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Play, Pause, AlertCircle, CheckCircle, XCircle, ArrowRight, ArrowLeft, BookOpen, Clock, Headphones, Edit3, MessageCircle } from 'lucide-react';
+
+// Helper functions to convert Gemini's PCM audio data into a playable WAV blob
+const base64ToArrayBuffer = (base64) => {
+  const binary_string = window.atob(base64);
+  const len = binary_string.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary_string.charCodeAt(i);
+  }
+  return bytes.buffer;
+};
+
+const pcmToWav = (pcmData, sampleRate) => {
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = pcmData.length * (bitsPerSample / 8);
+  const chunkSize = 36 + dataSize;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeString = (view, offset, string) => {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i));
+    }
+  };
+
+  writeString(view, 0, 'RIFF');
+  view.setUint32(4, chunkSize, true);
+  writeString(view, 8, 'WAVE');
+  writeString(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeString(view, 36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < pcmData.length; i++, offset += 2) {
+    view.setInt16(offset, pcmData[i], true);
+  }
+
+  return new Blob([view], { type: 'audio/wav' });
+};
+
+const COURSE_INFO = {
+  school: "Colombo Americano Cali",
+  course: "Independent 3",
+  classNumber: "4",
+  objectives: [
+    "Master the OOPT computer-adaptive format",
+    "Identify personal grammatical and lexical weak spots",
+    "Apply specific strategies for Meaning, Cloze, and Listening sections"
+  ]
+};
+
+// Expanded Warm Up Content
+const WARM_UP_QUESTIONS = [
+  { q: "The OOPT gets harder if you answer correctly.", a: true, exp: "FACT! It's Computer Adaptive (CAT). Getting hard questions means you are doing well!" },
+  { q: "You can go back and change your answers if you have extra time.", a: false, exp: "MYTH! You cannot go back. Once you click next, the answer is locked forever." },
+  { q: "The test measures your level from A1 to C2.", a: true, exp: "FACT! It aligns perfectly with the CEFR framework." },
+  { q: "Leaving a question blank is better than guessing incorrectly.", a: false, exp: "MYTH! There is no penalty for guessing. NEVER leave a question blank." },
+  { q: "You can listen to the audio tracks as many times as you want.", a: false, exp: "MYTH! You can only play the audio tracks TWICE." },
+  { q: "The grammar section (Use of English) only tests explicit grammar rules.", a: false, exp: "MYTH! It also tests 'pragmatics'—understanding implied meaning and context." }
+];
+
+const GUIDED_PRACTICE = {
+  part1: [
+    { q: "If I _____ known you were coming, I would have baked a cake.", options: ["have", "had", "would have", "was"], answer: "had", exp: "Third Conditional: 'If + Past Perfect, would have + past participle'." },
+    { q: "By next summer, I _____ graduated from university.", options: ["will have", "have", "will be", "had"], answer: "will have", exp: "Future Perfect: Action completed before a specific future time." },
+    { q: "The concert _____ by the time we arrived.", options: ["already started", "has already started", "had already started", "was started"], answer: "had already started", exp: "Past Perfect: An action that happened before another action in the past." },
+    { q: "The new bridge _____ by the mayor next week.", options: ["is opening", "will open", "will be opened", "opens"], answer: "will be opened", exp: "Passive Voice (Future): The bridge is receiving the action, so we use 'will be + past participle'." },
+    { q: "You _____ be exhausted after driving for 10 hours straight!", options: ["must", "can't", "should", "would"], answer: "must", exp: "Modals of Deduction: We use 'must' when we are almost 100% sure something is true based on evidence." },
+    { q: "She asked me where _____ going.", options: ["was I", "I was", "am I", "I am"], answer: "I was", exp: "Reported Speech: In indirect questions, we use statement word order (Subject + Verb), not question word order." }
+  ],
+  part2: [
+    { context: "A: 'Do you mind if I open the window?'\nB: 'I'd rather you didn't.'", q: "What does B mean?", options: ["B wants A to open the window.", "B does not want A to open the window.", "B doesn't care."], answer: "B does not want A to open the window.", exp: "'I'd rather you didn't' is a polite but firm refusal." },
+    { context: "A: 'Are you going to the party tonight?'\nB: 'I've got a massive headache.'", q: "What is B communicating?", options: ["B needs medicine.", "B is definitely going to the party.", "B is declining the invitation."], answer: "B is declining the invitation.", exp: "This is an indirect refusal providing a reason instead of saying 'no'." },
+    { context: "Sign: 'Customers are requested to refrain from smoking.'", q: "What does this mean?", options: ["You must not smoke here.", "You can smoke if you request it.", "Smoking is encouraged."], answer: "You must not smoke here.", exp: "'Refrain from' is formal language meaning 'do not do'." },
+    { context: "A: 'Are you sure this is the right way to the hotel?'\nB: 'I suppose so.'", q: "What does B mean?", options: ["B is 100% sure.", "B is not entirely certain.", "B wants to look at a map."], answer: "B is not entirely certain.", exp: "'I suppose so' shows weak or hesitant agreement." },
+    { context: "A: 'I'm completely exhausted.'\nB: 'Why don't you take the day off tomorrow?'", q: "What is B doing?", options: ["Asking for information.", "Making a suggestion.", "Complaining about A."], answer: "Making a suggestion.", exp: "'Why don't you...' is a common functional phrase used for making suggestions." }
+  ],
+  part3_sentences: [
+    { q: "He is very interested ", after: " learning English.", answer: "in", exp: "The adjective 'interested' is always followed by the dependent preposition 'in'." },
+    { q: "I have lived in Cali ", after: " 2015.", answer: "since", exp: "Use 'since' with a specific point in time in the past when using perfect tenses." },
+    { q: "She is ", after: " best player on the team.", answer: "the", exp: "Superlatives (best, tallest, most) require the definite article 'the'." },
+    { q: "I would ", after: " gone to the party if I hadn't been sick.", answer: "have", exp: "Third conditional auxiliary verb. 'Would have + past participle'." },
+    { q: "They are looking forward ", after: " meeting you.", answer: "to", exp: "The phrasal verb 'look forward to' is always followed by the preposition 'to' (and then a gerund/noun)." }
+  ],
+  part3_paragraph: {
+    text: ["Learning a new language can be challenging, ", " it is also very rewarding. Many people struggle ", " grammar rules at first. However, if you practice every day, you ", " definitely see improvement over time."],
+    answers: ["but", "with", "will"],
+    explanations: ["'but' shows contrast between challenging and rewarding.", "'struggle' takes the dependent preposition 'with'.", "'will' is used for future certainty/predictions."]
+  }
+};
+
+// Generating robust diagnostic questions
+const DIAGNOSTIC_TEST = {
+  part1: [ // 10 items, 30s each
+    { q: "She _____ to the store when I saw her.", options: ["goes", "is going", "was going", "has gone"], answer: "was going" },
+    { q: "I've been learning English _____ three years.", options: ["since", "for", "during", "in"], answer: "for" },
+    { q: "It's essential that he _____ on time.", options: ["arrive", "arrives", "arrived", "arriving"], answer: "arrive" },
+    { q: "The book, _____ was written in 1920, is a classic.", options: ["who", "which", "that", "what"], answer: "which" },
+    { q: "If I _____ you, I would study harder.", options: ["am", "was", "were", "be"], answer: "were" },
+    { q: "He denied _____ the window.", options: ["to break", "breaking", "broken", "break"], answer: "breaking" },
+    { q: "You _____ have left your keys at home, they aren't in your bag.", options: ["must", "can't", "should", "would"], answer: "must" },
+    { q: "Hardly had I arrived _____ it started to rain.", options: ["than", "when", "that", "then"], answer: "when" },
+    { q: "I wish I _____ more time to prepare for the test.", options: ["have", "had", "will have", "am having"], answer: "had" },
+    { q: "They wouldn't have missed the flight if they _____ earlier.", options: ["leave", "left", "had left", "have left"], answer: "had left" }
+  ],
+  part2: [ // 10 items, 60s each
+    { context: "Sign: 'Please do not feed the animals.'", q: "What does the sign mean?", options: ["You must feed the animals.", "You are not allowed to give food to the animals.", "The animals are hungry."], answer: "You are not allowed to give food to the animals." },
+    { context: "A: 'How was the movie?'\nB: 'Well, it wasn't exactly a masterpiece.'", q: "What does B think?", options: ["The movie was great.", "The movie was okay, but not brilliant.", "The movie was a masterpiece."], answer: "The movie was okay, but not brilliant." },
+    { context: "A: 'Can you help me move this weekend?'\nB: 'I'm supposed to visit my parents.'", q: "What is B doing?", options: ["Agreeing to help.", "Explaining why they might not be able to help.", "Demanding that A visits their parents."], answer: "Explaining why they might not be able to help." },
+    { context: "A: 'It's freezing in here!'", q: "What does A probably want?", options: ["Someone to turn on the AC.", "Someone to close a window or turn up the heat.", "To complain about the weather outside."], answer: "Someone to close a window or turn up the heat." },
+    { context: "A: 'You must be thrilled about the promotion!'\nB: 'I guess it's a step up.'", q: "How does B feel?", options: ["Extremely excited.", "Somewhat pleased, but not overly excited.", "Angry about the promotion."], answer: "Somewhat pleased, but not overly excited." },
+    { context: "Email: 'Please find attached the report for your review.'", q: "What does this mean?", options: ["I am looking for a report.", "I have included the report with this email.", "Please send me the report."], answer: "I have included the report with this email." },
+    { context: "A: 'Are you sure we should take this route?'\nB: 'It's six of one, half a dozen of the other.'", q: "What does B mean?", options: ["Both routes are basically the same.", "This route is definitely better.", "We need six more people."], answer: "Both routes are basically the same." },
+    { context: "A: 'Did you finish the assignment?'\nB: 'It slipped my mind.'", q: "What happened?", options: ["B forgot to do it.", "B finished it easily.", "B lost the paper."], answer: "B forgot to do it." },
+    { context: "A: 'I wouldn't do that if I were you.'", q: "What is A doing?", options: ["Giving an order.", "Giving advice/warning.", "Asking a question."], answer: "Giving advice/warning." },
+    { context: "Notice: 'Out of order.'", q: "What does this mean?", options: ["This machine is free to use.", "This machine is broken.", "You must stand in line."], answer: "This machine is broken." }
+  ],
+  part3: { // 1 paragraph, 5 blanks, 6 mins total
+    text: ["Tourism is one of the world's fastest-growing industries. Every year, millions ", " people travel abroad for holidays. While tourism brings economic benefits, it can also ", " negative impacts on the environment. Therefore, it is important ", " governments to promote sustainable travel. If we do not act now, many beautiful destinations ", " be destroyed forever. We must all take responsibility ", " our actions when we travel."],
+    answers: ["of", "have", "for", "will", "for"]
+  },
+  part4: [ // 10 listening items
+    { 
+      script: "Speaker1: Are we still meeting at 3 PM? \nSpeaker2: Actually, can we push it back an hour?", 
+      speaker1: "Puck", speaker2: "Kore", // Using specific voices
+      q: "What time will they meet?", options: ["3:00 PM", "4:00 PM", "2:00 PM", "They won't meet."], answer: "4:00 PM" 
+    },
+    { 
+      script: "Speaker1: I'm starving. \nSpeaker2: Let's grab a bite before the movie.", 
+      speaker1: "Fenrir", speaker2: "Zephyr",
+      q: "What do they want to do?", options: ["Watch a movie immediately", "Eat something", "Go to sleep", "Buy tickets"], answer: "Eat something" 
+    },
+    { 
+      script: "Speaker1: Did you catch the game last night? \nSpeaker2: I fell asleep during the first half.", 
+      speaker1: "Aoede", speaker2: "Iapetus",
+      q: "Did Speaker 2 watch the whole game?", options: ["Yes, it was great.", "No, they slept through most of it.", "No, they didn't watch any of it.", "Yes, but they were tired."], answer: "No, they slept through most of it." 
+    },
+    { 
+      script: "Speaker1: Excuse me, do you know where the nearest bank is? \nSpeaker2: Go straight down this street, and it's on your left, just past the pharmacy.", 
+      speaker1: "Leda", speaker2: "Orus",
+      q: "Where is the bank?", options: ["Next to the speaker.", "On the right.", "Past the pharmacy on the left.", "Straight ahead on the right."], answer: "Past the pharmacy on the left." 
+    },
+    { 
+      script: "Speaker1: It looks like it's going to pour. \nSpeaker2: Good thing I brought my umbrella.", 
+      speaker1: "Charon", speaker2: "Puck",
+      q: "What is the weather like?", options: ["Sunny.", "About to rain heavily.", "Snowing.", "Windy."], answer: "About to rain heavily." 
+    },
+    { 
+      script: "Speaker1: How much are these shoes? \nSpeaker2: They're on sale for $45, down from $60.", 
+      speaker1: "Kore", speaker2: "Fenrir",
+      q: "What is the current price of the shoes?", options: ["$60", "$15", "$45", "$105"], answer: "$45" 
+    },
+    { 
+      script: "Speaker1: I can't believe I failed the driving test again. \nSpeaker2: Third time's the charm!", 
+      speaker1: "Zephyr", speaker2: "Aoede",
+      q: "How many times has Speaker 1 taken the test before this one?", options: ["Once", "Twice", "Three times", "Never"], answer: "Twice" 
+    },
+    { 
+      script: "Speaker1: Would you mind turning down the music? \nSpeaker2: Oh, sorry. I didn't realize it was that loud.", 
+      speaker1: "Iapetus", speaker2: "Leda",
+      q: "What will Speaker 2 do?", options: ["Turn up the music.", "Turn off the music.", "Decrease the volume.", "Start singing."], answer: "Decrease the volume." 
+    },
+    { 
+      script: "Speaker1: We're running out of time to finish this project. \nSpeaker2: Let's burn the midnight oil tonight.", 
+      speaker1: "Orus", speaker2: "Charon",
+      q: "What does Speaker 2 suggest?", options: ["Lighting a fire.", "Stopping work.", "Working late into the night.", "Asking for an extension."], answer: "Working late into the night." 
+    },
+    { 
+      script: "Speaker1: I'm thinking of taking up tennis. \nSpeaker2: Really? I thought you hated sports.", 
+      speaker1: "Puck", speaker2: "Zephyr",
+      q: "What is Speaker 2 expressing?", options: ["Excitement.", "Surprise.", "Anger.", "Agreement."], answer: "Surprise." 
+    }
+  ]
+};
+
+export default function OOPT_Session1() {
+  // Navigation State
+  const [currentSection, setCurrentSection] = useState('header'); // header, warmup, input, guided, timed, review, strategy, exit
+  
+  // Warmup State
+  const [warmupStep, setWarmupStep] = useState(0);
+  const [warmupScore, setWarmupScore] = useState(0);
+  
+  // Guided Practice State
+  const [guidedPart, setGuidedPart] = useState(1); // 1, 2, 3
+  const [guidedIndex, setGuidedIndex] = useState(0);
+  const [showExplanation, setShowExplanation] = useState(false);
+  const [guidedSelected, setGuidedSelected] = useState(null);
+  const [guidedClozeAnswers, setGuidedClozeAnswers] = useState({});
+
+  // Timed Diagnostic State
+  const [testPart, setTestPart] = useState(0); // 0: intro, 1: form, 2: meaning, 3: cloze, 4: listening
+  const [timedIndex, setTimedIndex] = useState(0);
+  const [timedAnswers, setTimedAnswers] = useState({ part1: [], part2: [], part3: [], part4: [] });
+  const [timeLeft, setTimeLeft] = useState(0);
+  const [isDiagnosticRunning, setIsDiagnosticRunning] = useState(false);
+  const [clozeInputs, setClozeInputs] = useState(['', '', '', '', '']); // For part 3
+  
+  // Audio State for Listening Part
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [playCount, setPlayCount] = useState(0);
+  
+  // Exit Ticket
+  const [exitTicketResponses, setExitTicketResponses] = useState({ weakSpots: '', strategy: '', score: '' });
+  const [isSubmitted, setIsSubmitted] = useState(false);
+
+  const ALL_SECTIONS = ['header', 'warmup', 'input', 'guided', 'timed_intro', 'review', 'exit'];
+  const currentSectionIndex = ALL_SECTIONS.indexOf(currentSection === 'timed_intro' || isDiagnosticRunning ? 'timed_intro' : currentSection);
+
+  const handlePrevSection = () => {
+    if (currentSectionIndex > 0) {
+      setCurrentSection(ALL_SECTIONS[currentSectionIndex - 1]);
+    }
+  };
+
+  const handleNextSection = () => {
+    if (currentSectionIndex < ALL_SECTIONS.length - 1) {
+      setCurrentSection(ALL_SECTIONS[currentSectionIndex + 1]);
+    }
+  };
+
+  // A UI element to guide the student smoothly between sections
+  const TransitionBubble = ({ title, text, actionText, onNext, icon: Icon }) => (
+    <div className="bg-white p-8 rounded-3xl shadow-2xl max-w-3xl mx-auto border-t-8 border-blue-600 animate-fade-in-up my-12">
+      <div className="flex items-start gap-6">
+        <div className="bg-blue-100 p-4 rounded-full text-blue-700">
+          <Icon size={40} />
+        </div>
+        <div className="flex-1">
+          <h3 className="text-2xl font-bold text-slate-800 mb-3">{title}</h3>
+          <div className="text-lg text-slate-600 mb-6 leading-relaxed">{text}</div>
+          <button 
+            onClick={onNext}
+            className="group flex items-center gap-2 bg-blue-600 text-white px-8 py-3 rounded-full font-bold hover:bg-blue-700 transition-all hover:pr-6"
+          >
+            {actionText} <ArrowRight size={20} className="group-hover:translate-x-2 transition-transform" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderHeader = () => (
+    <div className="animate-fade-in">
+      <div className="relative bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900 text-white p-12 rounded-3xl shadow-2xl mb-12 overflow-hidden">
+        {/* Decorative elements */}
+        <div className="absolute top-0 right-0 -mr-20 -mt-20 w-96 h-96 bg-white opacity-5 rounded-full blur-3xl"></div>
+        <div className="absolute bottom-0 left-0 -ml-20 -mb-20 w-72 h-72 bg-blue-400 opacity-10 rounded-full blur-2xl"></div>
+        
+        <div className="relative z-10 flex flex-col md:flex-row justify-between items-start md:items-center border-b border-white/20 pb-8 mb-8 gap-6">
+          <div>
+            <div className="flex items-center gap-3 mb-4">
+              <span className="bg-blue-600/30 text-blue-200 px-3 py-1 rounded-full text-sm font-bold tracking-widest uppercase border border-blue-400/30">
+                Official Prep Course
+              </span>
+            </div>
+            <h1 className="text-6xl font-extrabold tracking-tight mb-4 text-transparent bg-clip-text bg-gradient-to-r from-blue-200 to-white">
+              OOPT <span className="font-light">Masterclass</span>
+            </h1>
+            <h2 className="text-2xl font-medium text-blue-200 flex items-center gap-3">
+              <BookOpen size={24} />
+              {COURSE_INFO.course} <span className="text-blue-500">•</span> Class {COURSE_INFO.classNumber}
+            </h2>
+            <p className="text-blue-300 mt-2 flex items-center gap-2 font-mono">
+              @ {COURSE_INFO.school}
+            </p>
+          </div>
+          <div className="bg-white/10 backdrop-blur-md rounded-2xl p-6 text-right border border-white/10 shadow-inner">
+            <p className="text-sm font-bold uppercase tracking-widest text-blue-300 mb-2">Session 1</p>
+            <p className="text-2xl font-bold text-white leading-tight">Orientation &<br/>Diagnostic Test</p>
+          </div>
+        </div>
+        
+        <div className="relative z-10">
+          <h3 className="text-xl font-semibold text-blue-100 mb-4 tracking-wide flex items-center gap-2">
+            🎯 Session Objectives
+          </h3>
+          <ul className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {COURSE_INFO.objectives.map((obj, i) => (
+              <li key={i} className="bg-black/20 p-5 rounded-2xl flex items-start gap-4 border border-white/5 hover:bg-white/5 transition-colors">
+                <span className="bg-blue-600 text-white rounded-full p-1 mt-0.5"><CheckCircle size={16} /></span>
+                <span className="leading-snug text-blue-50">{obj}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      <TransitionBubble 
+        title="Welcome to your OOPT Journey!"
+        text={<>Over the next two hours, we are going to dissect the Oxford Online Placement Test.<br/><br/>Before we look at the grammar and vocabulary, let's see how much you actually know about the test itself. Get ready for a quick Warm-up game!</>}
+        actionText="Start Warm-up"
+        icon={Play}
+        onNext={() => setCurrentSection('warmup')}
+      />
+    </div>
+  );
+
+  const renderWarmup = () => {
+    if (warmupStep < WARM_UP_QUESTIONS.length) {
+      const q = WARM_UP_QUESTIONS[warmupStep];
+      return (
+        <div className="bg-white p-10 rounded-3xl shadow-xl animate-fade-in">
+          <div className="flex justify-between items-center mb-8 border-b pb-4">
+            <h2 className="text-3xl font-bold text-slate-800 flex items-center gap-3">
+              <MessageCircle className="text-blue-600" /> Warm-up: Fact or Fiction?
+            </h2>
+            <span className="font-mono bg-slate-100 px-4 py-2 rounded-lg text-slate-600 font-bold">
+              {warmupStep + 1} / {WARM_UP_QUESTIONS.length}
+            </span>
+          </div>
+          
+          <div className="text-center py-8">
+            <p className="text-3xl font-medium text-slate-700 mb-12 leading-relaxed max-w-3xl mx-auto">"{q.q}"</p>
+            
+            {!showExplanation ? (
+              <div className="flex justify-center gap-8">
+                <button 
+                  onClick={() => {
+                    if (q.a === true) setWarmupScore(s => s + 1);
+                    setShowExplanation(true);
+                  }}
+                  className="bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-4 border-emerald-500 font-bold py-6 px-16 rounded-3xl text-2xl transition-transform hover:scale-105 shadow-lg"
+                >
+                  FACT
+                </button>
+                <button 
+                  onClick={() => {
+                    if (q.a === false) setWarmupScore(s => s + 1);
+                    setShowExplanation(true);
+                  }}
+                  className="bg-rose-100 hover:bg-rose-200 text-rose-800 border-4 border-rose-500 font-bold py-6 px-16 rounded-3xl text-2xl transition-transform hover:scale-105 shadow-lg"
+                >
+                  FICTION
+                </button>
+              </div>
+            ) : (
+              <div className="animate-fade-in-up bg-slate-50 p-8 rounded-2xl border-2 border-blue-200 max-w-2xl mx-auto">
+                <h4 className={`text-2xl font-bold mb-4 ${q.a ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  It's a {q.a ? 'FACT' : 'FICTION'}!
+                </h4>
+                <p className="text-lg text-slate-700 mb-8">{q.exp}</p>
+                <button 
+                  onClick={() => {
+                    setWarmupStep(s => s + 1);
+                    setShowExplanation(false);
+                  }}
+                  className="bg-blue-600 text-white px-8 py-3 rounded-full font-bold hover:bg-blue-700"
+                >
+                  Next Question
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="animate-fade-in">
+        <div className="bg-white p-10 rounded-3xl shadow-xl text-center">
+           <div className="text-7xl mb-6">🏆</div>
+           <h3 className="text-3xl font-bold text-slate-800 mb-4">Warm-up Complete!</h3>
+           <p className="text-xl text-slate-600 mb-8">You scored {warmupScore} out of {WARM_UP_QUESTIONS.length}.</p>
+           
+           <div className="bg-amber-50 border border-amber-200 p-8 rounded-2xl mb-8 max-w-2xl mx-auto text-left">
+             <h4 className="font-bold text-amber-900 text-lg mb-4 flex items-center gap-2">
+               <AlertCircle /> Think-Pair-Share Discussion:
+             </h4>
+             <p className="text-amber-800 italic">"What makes you the most nervous about taking a test where you cannot go back and change your answers?"</p>
+           </div>
+        </div>
+        <TransitionBubble 
+          title="Decoding the Test"
+          text={<>Now that we've busted some myths, let's look at the actual structure of the OOPT.<br/><br/>I will walk you through the scoring and the adaptive engine, and then we will review a presentation with specific examples of what to expect.</>}
+          actionText="Explore the Format"
+          icon={BookOpen}
+          onNext={() => setCurrentSection('input')}
+        />
+      </div>
+    );
+  };
+
+  const renderInput = () => (
+    <div className="space-y-8 animate-fade-in">
+      <div className="bg-white p-10 rounded-3xl shadow-xl">
+        <h2 className="text-3xl font-bold text-slate-800 mb-6 border-b pb-4">📖 The OOPT Structure</h2>
+        
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-10">
+          <div className="bg-blue-50 p-6 rounded-2xl border border-blue-100">
+            <h3 className="text-xl font-bold text-blue-900 mb-4 flex items-center gap-2"><Edit3 /> 1. Use of English</h3>
+            <ul className="space-y-3 text-slate-700">
+              <li><strong>Part 1 (Form):</strong> Grammar focus. Fill in the blank (Multiple Choice).</li>
+              <li><strong>Part 2 (Meaning):</strong> Short dialogues. What do they *really* mean? (Multiple Choice).</li>
+              <li><strong>Part 3 (Cloze):</strong> A full paragraph with missing words. You must type the word (No options!).</li>
+            </ul>
+          </div>
+          
+          <div className="bg-indigo-50 p-6 rounded-2xl border border-indigo-100">
+            <h3 className="text-xl font-bold text-indigo-900 mb-4 flex items-center gap-2"><Headphones /> 2. Listening</h3>
+            <ul className="space-y-3 text-slate-700">
+              <li><strong>Short Dialogues:</strong> A quick exchange between two people with multiple option answers.</li>
+              <li className="font-bold text-rose-600 mt-2">Crucial Rule: You can only listen TWICE.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3 className="text-2xl font-bold text-slate-800 mb-4">Deep Dive Presentation</h3>
+        <p className="text-slate-600 mb-6">Let's review the visual breakdown of the interface and strategies before we practice.</p>
+        
+        <div className="relative w-full overflow-hidden rounded-2xl shadow-lg border border-slate-200 bg-slate-100" style={{ paddingTop: '56.25%' }}>
+          <iframe 
+            loading="lazy" 
+            className="absolute top-0 left-0 w-full h-full border-none"
+            src="https://www.canva.com/design/DAHG3PKrRWE/XYkwfGr3gbTvqz49cXKzGA/view?embed" 
+            allowFullScreen="allowfullscreen" 
+            allow="fullscreen"
+            title="OOPT Canva Presentation"
+          ></iframe>
+        </div>
+      </div>
+
+      <TransitionBubble 
+        title="Ready for Guided Practice?"
+        text={<>We've seen the theory. Now, let's look at some specific examples together.<br/><br/>We will go through Part 1 (Form), Part 2 (Meaning), and Part 3 (Open Cloze) step-by-step with immediate feedback.</>}
+        actionText="Start Guided Practice"
+        icon={Edit3}
+        onNext={() => setCurrentSection('guided')}
+      />
+    </div>
+  );
+
+  const renderGuidedPractice = () => {
+    
+    const handleNextGuided = () => {
+      let maxIndex = 0;
+      if (guidedPart === 1) maxIndex = GUIDED_PRACTICE.part1.length - 1;
+      if (guidedPart === 2) maxIndex = GUIDED_PRACTICE.part2.length - 1;
+      if (guidedPart === 3) maxIndex = GUIDED_PRACTICE.part3_sentences.length; // sentences + 1 paragraph
+
+      if (guidedIndex < maxIndex) {
+        setGuidedIndex(i => i + 1);
+        setShowExplanation(false);
+        setGuidedSelected(null);
+      } else {
+        if (guidedPart < 3) {
+          setGuidedPart(p => p + 1);
+          setGuidedIndex(0);
+          setShowExplanation(false);
+          setGuidedSelected(null);
+        } else {
+          setCurrentSection('timed_intro'); // Transition to timed test
+        }
+      }
+    };
+
+    const renderPart12 = (item) => (
+      <>
+        {item.context && <p className="text-slate-600 italic mb-6 p-5 bg-slate-100 rounded-xl border-l-4 border-slate-400 whitespace-pre-line text-lg">{item.context}</p>}
+        <p className="text-2xl font-medium text-slate-800 mb-8">{item.q}</p>
+        
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {item.options.map((opt, i) => (
+            <button
+              key={i}
+              onClick={() => { setGuidedSelected(opt); setShowExplanation(true); }}
+              disabled={showExplanation}
+              className={`p-5 rounded-2xl text-left border-2 transition-all text-lg font-medium ${
+                showExplanation 
+                  ? opt === item.answer 
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-md' 
+                    : opt === guidedSelected 
+                      ? 'border-rose-500 bg-rose-50 text-rose-900'
+                      : 'border-slate-200 opacity-40'
+                  : 'border-slate-200 hover:border-blue-400 hover:bg-blue-50 shadow-sm'
+              }`}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+      </>
+    );
+
+    const renderPart3 = () => {
+      // It's a sentence
+      if (guidedIndex < GUIDED_PRACTICE.part3_sentences.length) {
+        const item = GUIDED_PRACTICE.part3_sentences[guidedIndex];
+        return (
+          <div className="text-center py-8">
+             <p className="text-slate-500 mb-8 uppercase tracking-widest font-bold">Type the missing word (One word only)</p>
+             <div className="text-2xl font-medium text-slate-800 mb-10 flex items-center justify-center flex-wrap gap-2 leading-loose">
+               <span>{item.q}</span>
+               <input 
+                  type="text"
+                  maxLength={15}
+                  disabled={showExplanation}
+                  value={guidedSelected || ''}
+                  onChange={(e) => setGuidedSelected(e.target.value.toLowerCase().trim())}
+                  className={`w-32 text-center border-b-4 border-slate-300 focus:border-blue-500 outline-none bg-slate-50 px-2 py-1 font-bold ${showExplanation && (guidedSelected === item.answer ? 'text-emerald-600 border-emerald-500' : 'text-rose-600 border-rose-500')}`}
+               />
+               <span>{item.after}</span>
+             </div>
+             
+             {!showExplanation && (
+               <button 
+                onClick={() => {
+                  if(!guidedSelected) return;
+                  setShowExplanation(true);
+                }}
+                className={`px-8 py-3 rounded-full font-bold text-white transition-colors ${guidedSelected ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-300 cursor-not-allowed'}`}
+               >
+                 Check Answer
+               </button>
+             )}
+          </div>
+        );
+      }
+      
+      // It's the paragraph
+      const para = GUIDED_PRACTICE.part3_paragraph;
+      return (
+        <div className="py-4">
+          <p className="text-slate-500 mb-8 uppercase tracking-widest font-bold">Paragraph Practice (One word per blank)</p>
+          <div className="text-xl text-slate-800 leading-loose bg-slate-50 p-8 rounded-2xl border border-slate-200">
+            {para.text.map((segment, idx) => (
+              <React.Fragment key={idx}>
+                {segment}
+                {idx < para.answers.length && (
+                  <input
+                    type="text"
+                    disabled={showExplanation}
+                    value={guidedClozeAnswers[idx] || ''}
+                    onChange={(e) => setGuidedClozeAnswers({...guidedClozeAnswers, [idx]: e.target.value.toLowerCase().trim()})}
+                    className={`w-24 text-center border-b-2 border-slate-400 focus:border-blue-500 outline-none bg-transparent font-bold mx-1 ${showExplanation ? (guidedClozeAnswers[idx] === para.answers[idx] ? 'text-emerald-600 border-emerald-500' : 'text-rose-600 border-rose-500') : 'text-blue-700'}`}
+                  />
+                )}
+              </React.Fragment>
+            ))}
+          </div>
+          
+          {!showExplanation && (
+               <button 
+                onClick={() => setShowExplanation(true)}
+                className="mt-8 px-8 py-3 rounded-full font-bold text-white bg-blue-600 hover:bg-blue-700 w-full"
+               >
+                 Check Paragraph
+               </button>
+          )}
+
+          {showExplanation && (
+             <div className="mt-8 space-y-3">
+               {para.answers.map((ans, idx) => (
+                  <div key={idx} className="bg-white p-4 rounded-xl border border-slate-200 flex items-center gap-4">
+                    <span className="bg-slate-200 text-slate-700 font-bold px-3 py-1 rounded-lg">Blank {idx+1}</span>
+                    <span className="text-emerald-600 font-bold">{ans}</span>
+                    <span className="text-slate-600 text-sm">{para.explanations[idx]}</span>
+                  </div>
+               ))}
+             </div>
+          )}
+        </div>
+      );
+    };
+
+    let currentItem = null;
+    let title = "";
+    if (guidedPart === 1) { currentItem = GUIDED_PRACTICE.part1[guidedIndex]; title = "Part 1: Grammatical Form"; }
+    if (guidedPart === 2) { currentItem = GUIDED_PRACTICE.part2[guidedIndex]; title = "Part 2: Meaning & Pragmatics"; }
+    if (guidedPart === 3) { 
+      currentItem = guidedIndex < GUIDED_PRACTICE.part3_sentences.length ? GUIDED_PRACTICE.part3_sentences[guidedIndex] : GUIDED_PRACTICE.part3_paragraph; 
+      title = "Part 3: Open Cloze (Gapped Text)"; 
+    }
+
+    return (
+      <div className="bg-white p-10 rounded-3xl shadow-xl animate-fade-in max-w-4xl mx-auto">
+         <div className="flex justify-between items-center mb-8 border-b pb-4">
+            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-3">
+              <span className="bg-blue-100 text-blue-700 p-2 rounded-lg">🛠️</span> Guided Practice
+            </h2>
+            <div className="flex gap-2">
+              {[1,2,3].map(p => (
+                <span key={p} className={`px-3 py-1 rounded-full text-sm font-bold ${guidedPart === p ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-400'}`}>Part {p}</span>
+              ))}
+            </div>
+         </div>
+         
+         <div className="mb-8">
+            <h3 className="text-xl font-bold text-slate-700 mb-6">{title}</h3>
+            {guidedPart < 3 ? renderPart12(currentItem) : renderPart3()}
+         </div>
+
+         {showExplanation && guidedPart < 3 && (
+           <div className="bg-amber-50 border border-amber-200 p-6 rounded-2xl mb-8 animate-fade-in-up">
+              <h4 className="font-bold text-amber-900 mb-2 flex items-center gap-2"><CheckCircle size={18}/> Feedback</h4>
+              <p className="text-amber-800 text-lg">{currentItem.exp}</p>
+           </div>
+         )}
+
+         {showExplanation && guidedPart === 3 && guidedIndex < GUIDED_PRACTICE.part3_sentences.length && (
+           <div className="bg-amber-50 border border-amber-200 p-6 rounded-2xl mb-8 animate-fade-in-up">
+              <h4 className="font-bold text-amber-900 mb-2">Feedback</h4>
+              <p className="text-amber-800">Correct Answer: <strong>{currentItem.answer}</strong></p>
+              <p className="text-amber-800 mt-1">{currentItem.exp}</p>
+           </div>
+         )}
+
+         {showExplanation && (
+            <div className="flex justify-end pt-4 border-t border-slate-100">
+              <button 
+                onClick={handleNextGuided}
+                className="bg-slate-900 text-white px-8 py-3 rounded-full font-bold hover:bg-slate-800 shadow-md flex items-center gap-2"
+              >
+                {guidedPart === 3 && guidedIndex === GUIDED_PRACTICE.part3_sentences.length ? 'Finish Guided Practice' : 'Next Exercise'} <ArrowRight size={18}/>
+              </button>
+            </div>
+         )}
+      </div>
+    );
+  };
+
+  // The timer logic for the diagnostic test
+  useEffect(() => {
+    let timer;
+    if (isDiagnosticRunning && timeLeft > 0) {
+      timer = setInterval(() => {
+        setTimeLeft(prev => prev - 1);
+      }, 1000);
+    } else if (isDiagnosticRunning && timeLeft === 0) {
+      handleDiagnosticTimeout();
+    }
+    return () => clearInterval(timer);
+  }, [isDiagnosticRunning, timeLeft]);
+
+  const handleDiagnosticTimeout = () => {
+    if (testPart === 1 || testPart === 2 || testPart === 4) {
+      handleDiagnosticAnswer(null); // Auto-submit null for MCQs
+    } else if (testPart === 3) {
+      submitClozeParagraph(); // Auto-submit current inputs for Cloze
+    }
+  };
+
+  const playAudioWithGemini = async (script, speaker1, speaker2) => {
+    setAudioLoading(true);
+    try {
+      const payload = {
+        contents: [{ parts: [{ text: script }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            multiSpeakerVoiceConfig: {
+              speakerVoiceConfigs: [
+                { speaker: "Speaker1", voiceConfig: { prebuiltVoiceConfig: { voiceName: speaker1 } } },
+                { speaker: "Speaker2", voiceConfig: { prebuiltVoiceConfig: { voiceName: speaker2 } } }
+              ]
+            }
+          }
+        },
+        model: "gemini-2.5-flash-preview-tts"
+      };
+
+      // Empty API key as required by the environment rules
+      const apiKey = ""; 
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+      
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const result = await response.json();
+      const part = result?.candidates?.[0]?.content?.parts?.[0];
+      const audioData = part?.inlineData?.data;
+      const mimeType = part?.inlineData?.mimeType;
+
+      if (audioData && mimeType && mimeType.startsWith("audio/")) {
+          // Extract sample rate, default to 24000 if not found
+          const rateMatch = mimeType.match(/rate=(\d+)/);
+          const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+          
+          const pcmData = base64ToArrayBuffer(audioData);
+          const pcm16 = new Int16Array(pcmData);
+          const wavBlob = pcmToWav(pcm16, sampleRate);
+          const audioUrl = URL.createObjectURL(wavBlob);
+          
+          const audio = new Audio(audioUrl);
+          audio.onended = () => {
+            setAudioLoading(false);
+          };
+          audio.play();
+          setPlayCount(prev => prev + 1);
+      } else {
+          console.error("Failed to generate audio format.", result);
+          setAudioLoading(false);
+          alert("Audio generation failed (API error).");
+      }
+    } catch (error) {
+      console.error("Error fetching TTS:", error);
+      setAudioLoading(false);
+    }
+  };
+
+  const startTestPart = (partNum) => {
+    setTestPart(partNum);
+    setTimedIndex(0);
+    if (partNum === 1) setTimeLeft(30); // 30s for Part 1
+    if (partNum === 2) setTimeLeft(60); // 60s for Part 2
+    if (partNum === 3) setTimeLeft(360); // 6 mins (360s) for paragraph
+    if (partNum === 4) {
+      setTimeLeft(60); // 60s per listening item
+      setPlayCount(0);
+    }
+    setIsDiagnosticRunning(true);
+  };
+
+  const handleDiagnosticAnswer = (answer) => {
+    let currentAnswers = { ...timedAnswers };
+    let maxItems = 0;
+    
+    if (testPart === 1) {
+      currentAnswers.part1.push(answer);
+      maxItems = DIAGNOSTIC_TEST.part1.length;
+    } else if (testPart === 2) {
+      currentAnswers.part2.push(answer);
+      maxItems = DIAGNOSTIC_TEST.part2.length;
+    } else if (testPart === 4) {
+      currentAnswers.part4.push(answer);
+      maxItems = DIAGNOSTIC_TEST.part4.length;
+      setPlayCount(0); // reset audio count for next question
+    }
+
+    setTimedAnswers(currentAnswers);
+
+    if (timedIndex < maxItems - 1) {
+      setTimedIndex(prev => prev + 1);
+      setTimeLeft(testPart === 1 ? 30 : 60); // Reset timer appropriately
+    } else {
+      // Part is finished
+      setIsDiagnosticRunning(false);
+      if (testPart < 4) {
+        setTestPart(testPart + 1); // Move to next part intro
+      } else {
+        setCurrentSection('review'); // End of test
+      }
+    }
+  };
+
+  const submitClozeParagraph = () => {
+    let currentAnswers = { ...timedAnswers };
+    currentAnswers.part3 = clozeInputs;
+    setTimedAnswers(currentAnswers);
+    setIsDiagnosticRunning(false);
+    setTestPart(4); // Move to listening intro
+  };
+
+  const renderTimedDiagnostic = () => {
+    // Intro Screens for each part
+    if (!isDiagnosticRunning) {
+      if (testPart === 0) {
+        return (
+          <TransitionBubble 
+            title="The Real Deal: Diagnostic Test"
+            text={<>This is it. 31 questions.<br/><br/>- Part 1: Form (10 items, 30s each)<br/>- Part 2: Meaning (10 items, 60s each)<br/>- Part 3: Cloze (1 paragraph, 6 mins)<br/>- Part 4: Listening (10 items, 60s each)<br/><br/>RULES: No going back. If the timer hits 0, it skips to the next question. Guessing is allowed.</>}
+            actionText="Start Part 1"
+            icon={Clock}
+            onNext={() => startTestPart(1)}
+          />
+        );
+      }
+      if (testPart === 2) {
+        return <TransitionBubble title="Part 1 Complete" text="Take a breath. Part 2 (Meaning) gives you 60 seconds per question because you need to read short dialogues and infer meaning." actionText="Start Part 2" icon={Clock} onNext={() => startTestPart(2)} />;
+      }
+      if (testPart === 3) {
+        return <TransitionBubble title="Part 2 Complete" text="Now for Part 3 (Cloze). You have 6 minutes total to fill in 5 blanks in a paragraph. Type carefully!" actionText="Start Part 3" icon={Clock} onNext={() => startTestPart(3)} />;
+      }
+      if (testPart === 4) {
+        return <TransitionBubble title="Part 3 Complete" text={<>Final stretch: Listening. You will have 60 seconds per question. You must press Play to hear the audio.<br/><br/>CRITICAL RULE: You can only play the audio TWICE. Use the plays wisely!</>} actionText="Start Listening" icon={Headphones} onNext={() => startTestPart(4)} />;
+      }
+    }
+
+    // Active Test Rendering
+    let currentItem = null;
+    let totalItems = 0;
+    
+    if (testPart === 1) { currentItem = DIAGNOSTIC_TEST.part1[timedIndex]; totalItems = DIAGNOSTIC_TEST.part1.length; }
+    if (testPart === 2) { currentItem = DIAGNOSTIC_TEST.part2[timedIndex]; totalItems = DIAGNOSTIC_TEST.part2.length; }
+    if (testPart === 4) { currentItem = DIAGNOSTIC_TEST.part4[timedIndex]; totalItems = DIAGNOSTIC_TEST.part4.length; }
+
+    return (
+      <div className="bg-white p-10 rounded-3xl shadow-xl max-w-4xl mx-auto border-t-8 border-rose-600">
+         <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-xl font-bold text-slate-800 uppercase tracking-widest text-rose-600">
+                Part {testPart} {testPart === 4 && "- Listening"}
+              </h2>
+              {testPart !== 3 && <p className="text-sm font-bold text-slate-400">Question {timedIndex + 1} of {totalItems}</p>}
+            </div>
+            
+            <div className={`flex items-center gap-3 font-mono text-2xl font-bold px-6 py-3 rounded-xl border-2 ${timeLeft <= 10 && testPart !== 3 ? 'bg-rose-100 text-rose-700 border-rose-300 animate-pulse' : 'bg-slate-100 text-slate-700 border-slate-200'}`}>
+              <Clock size={24}/> 
+              {testPart === 3 ? `${Math.floor(timeLeft / 60)}:${(timeLeft % 60).toString().padStart(2, '0')}` : `0:${timeLeft.toString().padStart(2, '0')}`}
+            </div>
+         </div>
+         
+         {testPart !== 3 && (
+           <div className="w-full bg-slate-100 h-2 rounded-full mb-10 overflow-hidden">
+              <div className="bg-rose-500 h-2 rounded-full transition-all duration-300" style={{ width: `${((timedIndex) / totalItems) * 100}%` }}></div>
+           </div>
+         )}
+
+         {/* Part 1 & 2 Render */}
+         {(testPart === 1 || testPart === 2) && (
+           <div className="mb-8">
+              {currentItem.context && <p className="text-slate-600 italic mb-6 p-6 bg-slate-50 rounded-xl border-l-4 border-slate-300 whitespace-pre-line text-lg">{currentItem.context}</p>}
+              <p className="text-3xl font-medium text-slate-800 mb-10 leading-tight">{currentItem.q}</p>
+              
+              <div className="grid grid-cols-1 gap-4">
+                {currentItem.options.map((opt, i) => (
+                  <button
+                    key={i}
+                    onClick={() => handleDiagnosticAnswer(opt)}
+                    className="p-6 rounded-2xl text-left border-2 border-slate-200 hover:border-blue-500 hover:bg-blue-50 transition-colors text-xl font-medium shadow-sm"
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+           </div>
+         )}
+
+         {/* Part 3 Render */}
+         {testPart === 3 && (
+           <div className="mb-8">
+              <p className="text-slate-500 mb-6 uppercase tracking-widest font-bold">Fill in the blanks (One word each)</p>
+              <div className="text-2xl text-slate-800 leading-loose bg-slate-50 p-10 rounded-3xl border border-slate-200">
+                {DIAGNOSTIC_TEST.part3.text.map((segment, idx) => (
+                  <React.Fragment key={idx}>
+                    {segment}
+                    {idx < DIAGNOSTIC_TEST.part3.answers.length && (
+                      <input
+                        type="text"
+                        value={clozeInputs[idx]}
+                        onChange={(e) => {
+                          const newInputs = [...clozeInputs];
+                          newInputs[idx] = e.target.value.toLowerCase().trim();
+                          setClozeInputs(newInputs);
+                        }}
+                        className="w-32 text-center border-b-4 border-slate-400 focus:border-blue-600 outline-none bg-white shadow-inner font-bold mx-2"
+                      />
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+              <button 
+                onClick={submitClozeParagraph}
+                className="mt-10 bg-blue-600 text-white px-10 py-4 rounded-full font-bold hover:bg-blue-700 w-full text-xl shadow-lg"
+              >
+                Submit Paragraph
+              </button>
+           </div>
+         )}
+
+         {/* Part 4 (Listening) Render */}
+         {testPart === 4 && (
+           <div className="mb-8">
+              <div className="bg-slate-50 p-8 rounded-3xl border-2 border-slate-200 mb-10 text-center">
+                <button 
+                  onClick={() => playAudioWithGemini(currentItem.script, currentItem.speaker1, currentItem.speaker2)}
+                  disabled={audioLoading || playCount >= 2}
+                  className={`flex flex-col items-center justify-center mx-auto w-40 h-40 rounded-full transition-all ${playCount >= 2 ? 'bg-slate-300 text-slate-500 cursor-not-allowed' : audioLoading ? 'bg-blue-200 text-blue-600 animate-pulse' : 'bg-blue-600 text-white hover:scale-105 shadow-xl hover:bg-blue-700'}`}
+                >
+                  {audioLoading ? <Clock size={48} className="animate-spin mb-2" /> : playCount >= 2 ? <XCircle size={48} className="mb-2" /> : <Play size={48} fill="currentColor" className="mb-2 ml-2" />}
+                  <span className="font-bold">{audioLoading ? 'Loading...' : playCount >= 2 ? 'Plays Exhausted' : 'Play Audio'}</span>
+                </button>
+                <p className="mt-6 text-slate-500 font-bold uppercase tracking-widest">
+                  Plays used: <span className={playCount === 2 ? 'text-rose-600' : 'text-blue-600'}>{playCount} / 2</span>
+                </p>
+              </div>
+
+              <p className="text-3xl font-medium text-slate-800 mb-10 leading-tight">{currentItem.q}</p>
+              
+              <div className="grid grid-cols-1 gap-4">
+                {currentItem.options.map((opt, i) => (
+                  <button
+                    key={i}
+                    onClick={() => handleDiagnosticAnswer(opt)}
+                    className="p-6 rounded-2xl text-left border-2 border-slate-200 hover:border-blue-500 hover:bg-blue-50 transition-colors text-xl font-medium shadow-sm"
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+           </div>
+         )}
+      </div>
+    );
+  };
+
+  const renderReview = () => {
+    // Score Calculation
+    let p1Score = 0; let p2Score = 0; let p3Score = 0; let p4Score = 0;
+    
+    timedAnswers.part1.forEach((ans, i) => { if (ans === DIAGNOSTIC_TEST.part1[i].answer) p1Score++; });
+    timedAnswers.part2.forEach((ans, i) => { if (ans === DIAGNOSTIC_TEST.part2[i].answer) p2Score++; });
+    timedAnswers.part3.forEach((ans, i) => { if (ans === DIAGNOSTIC_TEST.part3.answers[i]) p3Score++; });
+    timedAnswers.part4.forEach((ans, i) => { if (ans === DIAGNOSTIC_TEST.part4[i].answer) p4Score++; });
+
+    const totalScore = p1Score + p2Score + p3Score + p4Score;
+    const totalQuestions = DIAGNOSTIC_TEST.part1.length + DIAGNOSTIC_TEST.part2.length + DIAGNOSTIC_TEST.part3.answers.length + DIAGNOSTIC_TEST.part4.length; // 10+10+5+10 = 35
+
+    return (
+      <div className="space-y-8 animate-fade-in">
+        <div className="bg-white p-10 rounded-3xl shadow-xl max-w-4xl mx-auto">
+          <h2 className="text-4xl font-extrabold text-slate-900 mb-8 border-b pb-6 text-center">📊 Diagnostic Results</h2>
+          
+          <div className="bg-gradient-to-br from-blue-900 to-indigo-900 p-8 rounded-3xl mb-12 flex justify-around items-center text-white shadow-2xl">
+            <div className="text-center">
+              <p className="text-blue-200 font-bold uppercase tracking-widest mb-2">Total Score</p>
+              <p className="text-6xl font-extrabold">{totalScore} <span className="text-3xl text-blue-400">/ {totalQuestions}</span></p>
+            </div>
+            <div className="w-px h-24 bg-white/20"></div>
+            <div className="text-center">
+              <p className="text-blue-200 font-bold uppercase tracking-widest mb-2">Est. Level Range</p>
+              <p className="text-5xl font-bold text-emerald-400">
+                {totalScore < 15 ? 'A2' : totalScore < 25 ? 'B1' : 'B2'}
+              </p>
+            </div>
+          </div>
+
+          <h3 className="text-2xl font-bold mb-6 text-slate-800">Performance Breakdown</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+            {[
+              { name: "Part 1 (Form)", score: p1Score, max: 10, color: "blue" },
+              { name: "Part 2 (Meaning)", score: p2Score, max: 10, color: "indigo" },
+              { name: "Part 3 (Cloze)", score: p3Score, max: 5, color: "amber" },
+              { name: "Part 4 (Listening)", score: p4Score, max: 10, color: "emerald" },
+            ].map(part => (
+              <div key={part.name} className={`p-6 rounded-2xl border-2 border-${part.color}-100 bg-${part.color}-50 flex justify-between items-center`}>
+                <span className={`text-xl font-bold text-${part.color}-900`}>{part.name}</span>
+                <span className={`text-2xl font-extrabold text-${part.color}-700`}>{part.score} / {part.max}</span>
+              </div>
+            ))}
+          </div>
+          
+          <div className="bg-slate-50 p-8 rounded-3xl border border-slate-200">
+            <h3 className="text-xl font-bold text-slate-800 mb-6 flex items-center gap-2"><AlertCircle className="text-rose-500"/> Core Strategies Refresher</h3>
+            <ul className="space-y-4 text-lg text-slate-700">
+              <li><strong>1. Never leave it blank.</strong> Even a 25% guess is better than 0%.</li>
+              <li><strong>2. Use elimination.</strong> If you don't know the right answer, find the wrong ones first.</li>
+              <li><strong>3. Don't overthink.</strong> The test will get hard. Accept it, guess, and move on.</li>
+              <li><strong>4. Use the "Twice" rule.</strong> Listen for gist first, details second.</li>
+            </ul>
+          </div>
+        </div>
+
+        <TransitionBubble 
+          title="Almost Done!"
+          text={<>You've survived the diagnostic! To wrap up today's session, I need you to fill out a quick self-reflection Exit Ticket.<br/><br/>This will help me tailor our focus for the next 5 sessions.</>}
+          actionText="Go to Exit Ticket"
+          icon={Edit3}
+          onNext={() => {
+            setExitTicketResponses(prev => ({...prev, score: `${totalScore}/${totalQuestions}`}));
+            setCurrentSection('exit');
+          }}
+        />
+      </div>
+    );
+  };
+
+  const renderExitTicket = () => {
+    if (isSubmitted) {
+      return (
+        <div className="bg-emerald-50 p-12 rounded-3xl shadow-xl text-center border-2 border-emerald-200 max-w-2xl mx-auto animate-fade-in-up mt-12">
+           <div className="text-7xl mb-6">🎉</div>
+           <h2 className="text-4xl font-extrabold text-emerald-800 mb-4">Class 1 Complete!</h2>
+           <p className="text-xl text-emerald-700">Thank you for your hard work today. Get some rest, and we will dive into Part 1 deep-practice next session!</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="bg-white p-10 rounded-3xl shadow-xl max-w-3xl mx-auto my-12 animate-fade-in">
+        <h2 className="text-4xl font-extrabold text-slate-900 mb-4 flex items-center gap-3">🎟️ Exit Ticket</h2>
+        <p className="text-lg text-slate-600 mb-10 border-b pb-6">Take a moment to reflect on your diagnostic results.</p>
+        
+        <div className="space-y-8 mb-10">
+          <div>
+            <label className="block text-slate-800 text-xl font-bold mb-4">1. Based on your score breakdown, which part of the test is your biggest weak spot right now?</label>
+            <textarea 
+              className="w-full border-2 border-slate-200 rounded-2xl p-5 focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-lg resize-none"
+              rows="3"
+              value={exitTicketResponses.weakSpots}
+              onChange={(e) => setExitTicketResponses({...exitTicketResponses, weakSpots: e.target.value})}
+              placeholder="E.g., I really struggled with the Listening section because they spoke too fast..."
+            ></textarea>
+          </div>
+          <div>
+            <label className="block text-slate-800 text-xl font-bold mb-4">2. Which strategy (elimination, pacing, etc.) will you focus on most next class?</label>
+            <textarea 
+              className="w-full border-2 border-slate-200 rounded-2xl p-5 focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-lg resize-none"
+              rows="2"
+              value={exitTicketResponses.strategy}
+              onChange={(e) => setExitTicketResponses({...exitTicketResponses, strategy: e.target.value})}
+              placeholder="Type your answer here..."
+            ></textarea>
+          </div>
+        </div>
+
+        <button 
+          onClick={() => {
+            if(exitTicketResponses.weakSpots && exitTicketResponses.strategy) {
+              setIsSubmitted(true);
+            } else {
+              alert("Please fill out both reflection questions."); 
+            }
+          }}
+          className="w-full bg-slate-900 text-white px-10 py-5 rounded-2xl font-bold hover:bg-slate-800 shadow-xl text-xl transition-transform hover:-translate-y-1"
+        >
+          Submit Reflection & Finish
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-100 p-4 md:p-8 font-sans text-slate-900 selection:bg-blue-200">
+      <div className="max-w-5xl mx-auto relative pb-20">
+        
+        {/* Progress Indicator and Navigation */}
+        <div className="sticky top-0 z-50 bg-slate-100/80 backdrop-blur-md pt-4 pb-6 mb-8 border-b border-slate-200 flex flex-col items-center gap-4">
+          <div className="flex justify-center gap-3">
+            {ALL_SECTIONS.map((step, i) => {
+              // Map actual states to the visual dots
+              let isActive = false;
+              if (step === 'timed_intro' && (currentSection === 'timed_intro' || isDiagnosticRunning)) isActive = true;
+              else if (currentSection === step) isActive = true;
+  
+              return (
+                <div 
+                  key={step} 
+                  className={`h-3 rounded-full transition-all duration-500 ${isActive ? 'w-12 bg-blue-600 shadow-md' : 'w-3 bg-slate-300'}`}
+                  title={step}
+                />
+              );
+            })}
+          </div>
+          
+          {/* Teacher Navigation Bar */}
+          {!isDiagnosticRunning && (
+            <div className="flex justify-between w-full max-w-lg mt-2">
+              <button 
+                onClick={handlePrevSection}
+                disabled={currentSectionIndex <= 0}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-sm transition-all ${currentSectionIndex <= 0 ? 'opacity-0 cursor-default' : 'bg-slate-200 text-slate-700 hover:bg-slate-300 hover:shadow-sm'}`}
+              >
+                <ArrowLeft size={16}/> Previous 
+              </button>
+              <button 
+                onClick={handleNextSection}
+                disabled={currentSectionIndex >= ALL_SECTIONS.length - 1}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-sm transition-all ${currentSectionIndex >= ALL_SECTIONS.length - 1 ? 'opacity-0 cursor-default' : 'bg-slate-200 text-slate-700 hover:bg-slate-300 hover:shadow-sm'}`}
+              >
+                Next <ArrowRight size={16}/>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Section Router */}
+        <div className="transition-all duration-300 ease-in-out">
+          {currentSection === 'header' && renderHeader()}
+          {currentSection === 'warmup' && renderWarmup()}
+          {currentSection === 'input' && renderInput()}
+          {currentSection === 'guided' && renderGuidedPractice()}
+          {(currentSection === 'timed_intro' || isDiagnosticRunning) && renderTimedDiagnostic()}
+          {currentSection === 'review' && renderReview()}
+          {currentSection === 'exit' && renderExitTicket()}
+        </div>
+      </div>
+
+      <style dangerouslySetInnerHTML={{__html: `
+        @keyframes fadeInUp {
+          from { opacity: 0; transform: translateY(20px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in-up {
+          animation: fadeInUp 0.6s ease-out forwards;
+        }
+        @keyframes fadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        .animate-fade-in {
+          animation: fadeIn 0.5s ease-out forwards;
+        }
+      `}} />
+    </div>
+  );
+}
